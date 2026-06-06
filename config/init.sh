@@ -1,21 +1,37 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 msg() {
-    echo -E "$1"
+    printf '%s\n' "$1"
+}
+
+contains_auth_config() {
+    grep -q '^[[:space:]]*auth_basic_user_file[[:space:]]*/config/nginx/\.htpasswd;' "$conf_nginx"
+}
+
+h5ai_version() {
+    local options_path="$1"
+
+    if [ ! -f "$options_path" ]; then
+        printf '0\n'
+        return
+    fi
+
+    head -n 1 "$options_path" | awk '{print $3}' | sed 's/[^0-9]//g'
 }
 
 # Display environment variables
-echo -e "Variables:
-\\t- PUID=${PUID}
-\\t- PGID=${PGID}
-\\t- TZ=${TZ}
-\\t- HTPASSWD=${HTPASSWD}
-\\t- HTPASSWD_USER=${HTPASSWD_USER}
-\\t- HTPASSWD_PW=${HTPASSWD_PW}"
+printf 'Variables:\n\t- PUID=%s\n\t- PGID=%s\n\t- TZ=%s\n\t- HTPASSWD=%s\n\t- HTPASSWD_USER=%s\n\t- HTPASSWD_PW=%s\n' \
+    "$PUID" \
+    "$PGID" \
+    "$TZ" \
+    "$HTPASSWD" \
+    "$HTPASSWD_USER" \
+    "$([ -n "$HTPASSWD_PW" ] && printf '<set>' || printf '<empty>')"
 
-if [ "$( grep -rni "$TZ" /etc/php81/conf.d/00_timezone.ini | wc -l )" -eq 0 ]; then
+if ! grep -qF "date.timezone=\"$TZ\"" /etc/php81/conf.d/00_timezone.ini; then
     msg "Configure timezone for PHP..."
-    echo "$TZ\"" >> /etc/php81/conf.d/00_timezone.ini
+    printf '[Date]\ndate.timezone="%s"\n' "$TZ" > /etc/php81/conf.d/00_timezone.ini
 fi
 
 msg "Make config directories..."
@@ -37,45 +53,45 @@ options_file="/private/conf/options.json"
 msg "Check configuration files for Nginx..."
 if [ ! -f "$conf_nginx" ]; then
     msg "Copy original setup files to /config folder..."
-    cp -arf $orig_nginx $conf_nginx
+    cp -arf "$orig_nginx" "$conf_nginx"
 else
     msg "User setup files found: $conf_nginx"
     msg "Remove image's default setup files and copy the previous version..."
 fi
-rm -f $orig_nginx
-ln -s $conf_nginx $orig_nginx
+rm -f "$orig_nginx"
+ln -s "$conf_nginx" "$orig_nginx"
 
 msg "Check configuration files for h5ai..."
 if [ ! -d "$conf_h5ai" ]; then
     msg "Copy original setup files to /config folder..."
-    cp -arf $orig_h5ai $conf_h5ai
+    cp -arf "$orig_h5ai" "$conf_h5ai"
 else
     msg "User setup files found: $conf_h5ai"
 
     msg "Check if h5ai version updated..."
-    new_ver=$(head -n 1 $orig_h5ai$options_file | awk '{print $3}' | sed 's/[^0-9]//g')
-    pre_ver=$(head -n 1 $conf_h5ai$options_file | awk '{print $3}' | sed 's/[^0-9]//g')
-    if [ $new_ver -gt $pre_ver ]; then
-		msg "New version detected. Make existing options.json backup file..."
-		cp $conf_h5ai$options_file /config/$(date '+%Y%m%d_%H%M%S')_options.json.bak
+    new_ver=$(h5ai_version "$orig_h5ai$options_file")
+    pre_ver=$(h5ai_version "$conf_h5ai$options_file")
+    if [ "${new_ver:-0}" -gt "${pre_ver:-0}" ]; then
+        msg "New version detected. Make existing options.json backup file..."
+        cp "$conf_h5ai$options_file" "/config/$(date '+%Y%m%d_%H%M%S')_options.json.bak"
 
-		msg "Remove existing h5ai files..."
-		rm -rf $conf_h5ai
+        msg "Remove existing h5ai files..."
+        rm -rf "$conf_h5ai"
 
-		msg "Copy the new version..."
-		cp -arf $orig_h5ai $conf_h5ai
-	fi
+        msg "Copy the new version..."
+        cp -arf "$orig_h5ai" "$conf_h5ai"
+    fi
 
     msg "Remove image's default setup files and copy the existing version..."
 fi
-rm -rf $orig_h5ai
-ln -s $conf_h5ai $orig_h5ai
+rm -rf "$orig_h5ai"
+ln -s "$conf_h5ai" "$orig_h5ai"
 
 msg "Set permission for caching..."
-chmod -R 777 $conf_h5ai/public/cache
-chmod -R 777 $conf_h5ai/private/cache
+chmod -R u+rwX,go-rwx "$conf_h5ai/public/cache"
+chmod -R u+rwX,go-rwx "$conf_h5ai/private/cache"
 
-# If an user wants to set htpasswd
+# If a user wants to set htpasswd
 if [ "$HTPASSWD" = "true" ]; then
     if [ ! -f "$conf_htpwd" ]; then
         msg "Create an authenticate account for h5ai website..."
@@ -94,13 +110,13 @@ if [ "$HTPASSWD" = "true" ]; then
     fi
 
     # Patch Nginx server instance
-    if [ "$( grep -rni "auth" /config/nginx/h5ai.conf | wc -l )" -eq 0 ]; then
-        patch -p1 /config/nginx/h5ai.conf -i /h5ai.conf.htpasswd.patch
+    if ! contains_auth_config; then
+        patch -p1 "$conf_nginx" -i /h5ai.conf.htpasswd.patch
     fi
 else
-    if [ "$( grep -rni "auth" /config/nginx/h5ai.conf | wc -l )" -gt 0 ]; then
+    if contains_auth_config; then
         msg "HTPASSWD not configured but Nginx server sets. Reverse the patch..."
-        patch -R -p1 /config/nginx/h5ai.conf -i /h5ai.conf.htpasswd.patch
+        patch -R -p1 "$conf_nginx" -i /h5ai.conf.htpasswd.patch
     fi
 fi
 
